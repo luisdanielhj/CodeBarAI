@@ -38,6 +38,21 @@ enum SystemIntegration {
         return panel.url
     }
 
+    static func chooseCodexAccountFolder() -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.showsHiddenFiles = true
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        panel.message = "Choose this account’s Codex home folder (for example, ~/.codex-work, signed in with CODEX_HOME=~/.codex-work codex login). CodeBarAI will read its sign-in credentials to show usage."
+        panel.prompt = "Add Account"
+        NSApplication.shared.activate()
+        guard panel.runModal() == .OK else { return nil }
+        return panel.url
+    }
+
     static func openInFinder(_ url: URL) {
         NSWorkspace.shared.open(url)
     }

@@ -155,6 +155,11 @@ struct MenuBarRootView: View {
                         let state = model.usage.addClaudeAccount(directory: directory)
                         Task { await model.usage.connect(state) }
                     }
+                    Button("Add Codex Account…") {
+                        guard let directory = SystemIntegration.chooseCodexAccountFolder() else { return }
+                        let state = model.usage.addCodexAccount(directory: directory)
+                        Task { await model.usage.connect(state) }
+                    }
                 }
             }
         case .servers:

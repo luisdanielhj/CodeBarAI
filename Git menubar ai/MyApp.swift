@@ -34,12 +34,9 @@ struct MenuBarLabel: View {
     var body: some View {
         // Read the observable state here, in the label's own body, so changes
         // re-render the status item image.
-        let claudeAccounts = usage.claudeAccounts
-        let accountNumbers = Dictionary(uniqueKeysWithValues: claudeAccounts.enumerated().map {
-            ($0.element.id, $0.offset + 1)
-        })
+        let accountNumbers = Self.accountNumbers(usage)
         let summaries = usageStates.map {
-            ProviderLimitSummary(state: $0, accountNumber: claudeAccounts.count > 1 ? accountNumbers[$0.id] : nil)
+            ProviderLimitSummary(state: $0, accountNumber: accountNumbers[$0.id])
         }
         if !summaries.isEmpty, let image = Self.render(summaries) {
             Image(nsImage: image)
@@ -49,6 +46,16 @@ struct MenuBarLabel: View {
         } else {
             repositoryLabel
         }
+    }
+
+    /// Claude and Codex accounts are numbered within their provider, only
+    /// when it has more than one.
+    private static func accountNumbers(_ usage: AIUsageModel) -> [String: Int] {
+        var numbers: [String: Int] = [:]
+        for accounts in [usage.claudeAccounts, usage.codexAccounts] where accounts.count > 1 {
+            for (offset, account) in accounts.enumerated() { numbers[account.id] = offset + 1 }
+        }
+        return numbers
     }
 
     private var repositoryLabel: some View {

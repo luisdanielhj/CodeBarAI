@@ -15,18 +15,19 @@ final class TokenUsageModel {
 
     /// Scans unless a scan finished within the last minute. `force` is for the
     /// refresh button.
-    func refresh(claudeDirectories: [URL], force: Bool = false) async {
+    func refresh(claudeDirectories: [URL], codexDirectories: [URL] = [], force: Bool = false) async {
         guard !isScanning else { return }
         if !force, let lastScan, Date().timeIntervalSince(lastScan) < minimumInterval { return }
         isScanning = true
         defer { isScanning = false }
 
-        let codex = Self.codexDirectory()
+        let codex = Array(Set((codexDirectories.isEmpty ? [Self.codexDirectory()] : codexDirectories)
+            .map(\.standardizedFileURL)))
         let kiro = Self.kiroDirectory()
         let claude = Array(Set(claudeDirectories.map(\.standardizedFileURL)))
         let scanner = scanner
         let result = await Task.detached(priority: .utility) {
-            await scanner.scan(claudeDirectories: claude, codexDirectories: [codex], kiroDirectories: [kiro])
+            await scanner.scan(claudeDirectories: claude, codexDirectories: codex, kiroDirectories: [kiro])
         }.value
         if report != result { report = result }
         lastScan = Date()

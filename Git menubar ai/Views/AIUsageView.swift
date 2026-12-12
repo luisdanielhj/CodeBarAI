@@ -208,10 +208,16 @@ private struct ProviderLimitsSection: View {
         .onChange(of: state.snapshot?.resets.map(\.id) ?? []) { _, ids in
             if let confirmingReset, !ids.contains(confirmingReset.id) { self.confirmingReset = nil }
         }
-        .alert("Rename Claude Account", isPresented: $renamingAccount) {
+        .alert("Rename \(state.provider.title) Account", isPresented: $renamingAccount) {
             TextField("Account name", text: $accountName)
             Button("Cancel", role: .cancel) { }
-            Button("Save") { model.renameClaudeAccount(state, to: accountName) }
+            Button("Save") {
+                if state.codexProfile != nil {
+                    model.renameCodexAccount(state, to: accountName)
+                } else {
+                    model.renameClaudeAccount(state, to: accountName)
+                }
+            }
                 .disabled(accountName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: {
             Text("Choose a name such as Personal or Work.")
@@ -224,7 +230,7 @@ private struct ProviderLimitsSection: View {
             Text(state.title)
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
-                .help(state.claudeProfile?.configDirectory.path ?? state.kiroProfile?.database.path ?? state.provider.title)
+                .help(state.locationDescription)
             if let plan = state.snapshot?.plan {
                 // Lowercase plan IDs such as "plus" get capitals; names such
                 // as "Google AI Pro" are already written for display.
@@ -272,6 +278,18 @@ private struct ProviderLimitsSection: View {
             if !profile.isDefault {
                 Button("Remove from CodeBarAI", role: .destructive) {
                     model.removeClaudeAccount(state)
+                }
+            }
+        }
+        if let profile = state.codexProfile {
+            Divider()
+            Button("Rename Account…") {
+                accountName = profile.name
+                renamingAccount = true
+            }
+            if !profile.isDefault {
+                Button("Remove from CodeBarAI", role: .destructive) {
+                    model.removeCodexAccount(state)
                 }
             }
         }

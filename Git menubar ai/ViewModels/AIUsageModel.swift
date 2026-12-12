@@ -8,12 +8,27 @@ final class AIUsageState: Identifiable {
     /// Set for every Kiro account. The default account keeps the plain `kiro`
     /// ID, so its saved preferences carry over.
     var kiroProfile: KiroAccountProfile?
-    var id: String { claudeProfile?.id ?? kiroProfile?.id ?? provider.id }
+    /// Set for every Codex account. The default account keeps the plain
+    /// `codex` ID, so its saved preferences carry over.
+    var codexProfile: CodexAccountProfile?
+    var id: String { claudeProfile?.id ?? codexProfile?.id ?? kiroProfile?.id ?? provider.id }
     var title: String {
         if let claudeProfile { return "Claude · \(claudeProfile.name)" }
+        // A lone Codex account keeps the plain title it had before.
+        if let codexProfile, !codexProfile.isDefault || hasSiblingAccounts { return "Codex · \(codexProfile.name)" }
         if let kiroProfile, !kiroProfile.isDefault { return "Kiro · \(kiroProfile.name)" }
         return provider.title
     }
+    /// Folder or database the account reads, shown on hover.
+    var locationDescription: String {
+        claudeProfile?.configDirectory.path
+            ?? codexProfile?.homeDirectory.path
+            ?? kiroProfile?.database.path
+            ?? provider.title
+    }
+    /// More than one account of this provider is listed, so the default one
+    /// needs its name too.
+    var hasSiblingAccounts = false
     var isInstalled: Bool
     var isEnabled: Bool
     var isRefreshing = false
@@ -38,11 +53,13 @@ final class AIUsageState: Identifiable {
         isInstalled: Bool,
         isEnabled: Bool,
         claudeProfile: ClaudeAccountProfile? = nil,
-        kiroProfile: KiroAccountProfile? = nil
+        kiroProfile: KiroAccountProfile? = nil,
+        codexProfile: CodexAccountProfile? = nil
     ) {
         self.provider = provider
         self.claudeProfile = claudeProfile
         self.kiroProfile = kiroProfile
+        self.codexProfile = codexProfile
         self.isInstalled = isInstalled
         self.isEnabled = isEnabled
     }
@@ -87,7 +104,8 @@ final class AIUsageModel {
                 isInstalled: isInstalled,
                 isEnabled: isEnabled,
                 claudeProfile: provider == .claude ? .current(home: home, environment: environment) : nil,
-                kiroProfile: provider == .kiro ? .current(home: home) : nil
+                kiroProfile: provider == .kiro ? .current(home: home) : nil,
+                codexProfile: provider == .codex ? .current(home: home, environment: environment) : nil
             )
         }
         let saved = defaults.data(forKey: "usage.claude.accounts")
@@ -96,6 +114,12 @@ final class AIUsageModel {
             appendClaudeAccount(profile)
         }
         discoverClaudeAccounts()
+        let savedCodex = defaults.data(forKey: "usage.codex.accounts")
+            .flatMap { try? JSONDecoder().decode([CodexAccountProfile].self, from: $0) } ?? []
+        for profile in savedCodex where !profile.isDefault {
+            appendCodexAccount(profile)
+        }
+        discoverCodexAccounts()
         discoverKiroAccounts()
         if !claudeAccounts.contains(where: { $0.id == selectedClaudeAccountID }) {
             selectedClaudeAccountID = "claude"
@@ -260,6 +284,96 @@ final class AIUsageModel {
         }
     }
 
+    var codexAccounts: [AIUsageState] { states.filter { $0.provider == .codex } }
+
+    func renameCodexAccount(_ state: AIUsageState, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, state.codexProfile != nil else { return }
+        state.codexProfile?.name = String(name.prefix(60))
+        if state.codexProfile?.isDefault == true {
+            defaults.set(state.codexProfile?.name, forKey: "usage.codex.defaultName")
+        }
+        saveCodexAccounts()
+    }
+
+    /// Adds a Codex home folder the user picked, such as `~/.codex-work`.
+    @discardableResult
+    func addCodexAccount(directory: URL) -> AIUsageState {
+        let profile = CodexAccountProfile(directory: directory)
+        let state = appendCodexAccount(profile)
+        var hidden = defaults.stringArray(forKey: "usage.codex.hiddenAccounts") ?? []
+        hidden.removeAll { $0 == profile.id }
+        defaults.set(hidden, forKey: "usage.codex.hiddenAccounts")
+        synchronizeMenuBarOrder()
+        saveCodexAccounts()
+        return state
+    }
+
+    /// Stops tracking an extra Codex account. Its folder and sign-in are left
+    /// alone, and discovery will not add it back.
+    func removeCodexAccount(_ state: AIUsageState) {
+        guard let profile = state.codexProfile, !profile.isDefault else { return }
+        disconnect(state)
+        states.removeAll { $0 === state }
+        menuBarVisibleAccountIDs.remove(state.id)
+        synchronizeMenuBarOrder()
+        saveMenuBarPreferences()
+        var hidden = defaults.stringArray(forKey: "usage.codex.hiddenAccounts") ?? []
+        if !hidden.contains(profile.id) { hidden.append(profile.id) }
+        defaults.set(hidden, forKey: "usage.codex.hiddenAccounts")
+        saveCodexAccounts()
+    }
+
+    /// Adds every `~/.codex-*` account found that the user has not removed.
+    func discoverCodexAccounts() {
+        let hidden = Set(defaults.stringArray(forKey: "usage.codex.hiddenAccounts") ?? [])
+        for profile in CodexAccountProfile.discover(home: home) where !hidden.contains(profile.id) {
+            appendCodexAccount(profile)
+        }
+        if let name = defaults.string(forKey: "usage.codex.defaultName"),
+           let account = codexAccounts.first(where: { $0.codexProfile?.isDefault == true }),
+           account.codexProfile?.name != name {
+            account.codexProfile?.name = name
+        }
+        synchronizeMenuBarOrder()
+        saveCodexAccounts()
+    }
+
+    /// An account is enabled when the default Codex account is, until the
+    /// user changes it.
+    @discardableResult
+    private func appendCodexAccount(_ profile: CodexAccountProfile) -> AIUsageState {
+        if let existing = codexAccounts.first(where: { $0.codexProfile?.homeDirectory == profile.homeDirectory }) {
+            return existing
+        }
+        let key = "usage.enabled.\(profile.id)"
+        let enabled = defaults.object(forKey: key) == nil
+            ? (defaults.object(forKey: "usage.enabled.codex") == nil || defaults.bool(forKey: "usage.enabled.codex"))
+            : defaults.bool(forKey: key)
+        let state = AIUsageState(provider: .codex, isInstalled: true, isEnabled: enabled, codexProfile: profile)
+        defaults.set(enabled, forKey: key)
+        let insertionIndex = states.lastIndex { $0.provider == .codex }.map { $0 + 1 } ?? states.endIndex
+        states.insert(state, at: insertionIndex)
+        updateCodexSiblings()
+        return state
+    }
+
+    private func updateCodexSiblings() {
+        let accounts = codexAccounts
+        for account in accounts where account.hasSiblingAccounts != (accounts.count > 1) {
+            account.hasSiblingAccounts = accounts.count > 1
+        }
+    }
+
+    private func saveCodexAccounts() {
+        updateCodexSiblings()
+        let profiles = codexAccounts.compactMap(\.codexProfile).filter { !$0.isDefault }
+        if let data = try? JSONEncoder().encode(profiles),
+           data != defaults.data(forKey: "usage.codex.accounts") {
+            defaults.set(data, forKey: "usage.codex.accounts")
+        }
+    }
+
     var kiroAccounts: [AIUsageState] { states.filter { $0.provider == .kiro } }
 
     /// Adds every `~/.kiro-*` account found. An account is enabled when the
@@ -319,6 +433,7 @@ final class AIUsageModel {
                 credit,
                 provider: state.provider,
                 claudeProfile: state.claudeProfile,
+                codexProfile: state.codexProfile,
                 requestID: requestID
             )
             guard state.generation == generation else { return }
@@ -382,6 +497,7 @@ final class AIUsageModel {
 
     func refreshAll() async {
         discoverClaudeAccounts()
+        discoverCodexAccounts()
         discoverKiroAccounts()
         refreshInstalledProviders()
         await withTaskGroup(of: Void.self) { group in
@@ -398,6 +514,8 @@ final class AIUsageModel {
             let isInstalled: Bool
             if let profile = state.claudeProfile {
                 isInstalled = FileManager.default.fileExists(atPath: profile.configDirectory.path) || state.provider.isInstalled
+            } else if let profile = state.codexProfile, !profile.isDefault {
+                isInstalled = FileManager.default.fileExists(atPath: profile.homeDirectory.path)
             } else if let profile = state.kiroProfile, !profile.isDefault {
                 isInstalled = FileManager.default.fileExists(atPath: profile.database.path)
             } else {
@@ -423,7 +541,8 @@ final class AIUsageModel {
             let snapshot = try await service.load(
                 state.provider,
                 claudeProfile: state.claudeProfile,
-                kiroProfile: state.kiroProfile
+                kiroProfile: state.kiroProfile,
+                codexProfile: state.codexProfile
             )
             guard state.isEnabled, state.generation == generation else { return }
             state.snapshot = snapshot

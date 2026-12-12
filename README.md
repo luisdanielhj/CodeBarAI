@@ -18,7 +18,8 @@ A macOS menu bar app for developers who work with AI coding tools. It shows how 
 - Finds installed tools on its own and refreshes usage in the background. It backs off after errors and follows `Retry-After` when a provider rate-limits it.
 - Connect or disconnect each provider separately.
 - **Multiple Claude accounts**: discovers account folders such as `~/.claude-work` and `~/.claude-account-2`, with separate usage, refresh times, and connect/disconnect controls. Add other config folders with **Add Claude Account…** and rename them from their **⋯** menus.
-- **Organize Menu Bar…** lets you check any combination of accounts and use the arrows to set their order, including Claude, Codex, Cursor, Kiro CLI, and Antigravity. Visibility and order are saved between launches. Multiple Claude accounts use small numbered badges inside their logos; hover to see their full names. Numbers stay with their accounts when you reorder or hide them.
+- **Multiple Codex accounts**: discovers Codex home folders such as `~/.codex-work` (each signed in with its own `CODEX_HOME`), with separate usage, limit resets, and connect/disconnect controls. Add folders elsewhere with **Add Codex Account…** and rename them from their **⋯** menus.
+- **Organize Menu Bar…** lets you check any combination of accounts and use the arrows to set their order, including Claude, Codex, Cursor, Kiro CLI, and Antigravity. Visibility and order are saved between launches. Multiple Claude or Codex accounts use small numbered badges inside their logos; hover to see their full names. Numbers stay with their accounts when you reorder or hide them.
 - If no installed account is selected for display, the status item shows how many files have changed across your repositories.
 
 ### Git from the menu bar
@@ -100,6 +101,12 @@ To run the isolated multi-account checks (no live credentials or provider reques
 bash scripts/test-claude-accounts.sh
 ```
 
+To check the API list prices used on the Cost screen, including GPT-6.3 Astra's long-context rate:
+
+```bash
+bash scripts/test-model-pricing.sh
+```
+
 To check Antigravity sign-in parsing and quota parsing on synthetic data (no Keychain reads or provider requests):
 
 ```bash
@@ -132,6 +139,16 @@ Click **Organize Menu Bar…** above the usage cards to show several accounts at
 
 Choosing an account starts Claude with that account's config and Keychain location, clearing inherited API keys, bearer/OAuth tokens, and cloud-provider switches for that new process. Account-specific and managed Claude settings still apply.
 
+### Using multiple Codex accounts
+
+Codex keeps its ChatGPT sign-in, sessions and settings in one home folder, `~/.codex` by default. A second account uses its own folder through `CODEX_HOME`:
+
+```bash
+CODEX_HOME="$HOME/.codex-work" codex login
+```
+
+Run Codex for that account the same way (`CODEX_HOME="$HOME/.codex-work" codex`), or with an alias. Apps that launch Codex for you, such as T3 Code, can point an extra Codex instance at the same folder. CodeBarAI discovers `~/.codex-*` folders containing `auth.json` or `config.toml` and shows each as its own **Codex · Name** card, named after the folder. A folder with no sign-in yet shows a card that asks you to sign in. For folders elsewhere, use **Add Codex Account…** and choose the folder used by `CODEX_HOME`. Removing an account from CodeBarAI leaves its folder and sign-in intact. The Cost and Tokens screens combine the session logs of every Codex account. The **Codex** desktop app button still opens the app with its own sign-in.
+
 ### Using multiple Kiro accounts
 
 Kiro CLI keeps its sign-in in one database. A second account uses its own database through `KIRO_TEST_DB_PATH`, an undocumented Kiro CLI setting that a future release could change. A wrapper script such as `~/.local/bin/kiro-cli-2` keeps it separate:
@@ -158,7 +175,7 @@ The usage numbers come from your own subscription accounts, using the sign-in da
 | Provider    | Where credentials are read from                                                      | Sent to                                      |
 |-------------|--------------------------------------------------------------------------------------|----------------------------------------------|
 | Claude Code | Each account's `.credentials.json`, then its own Keychain entry (`Claude Code-credentials` for the default login, or a directory-specific entry for a custom config folder) | `api.anthropic.com/api/oauth/usage` |
-| Codex       | `~/.codex/auth.json` (or `$CODEX_HOME`), then Keychain `Codex Auth`                   | `chatgpt.com/backend-api/wham/usage`         |
+| Codex       | `auth.json` in each account's Codex home (`~/.codex`, `$CODEX_HOME`, or an added folder), then Keychain `Codex Auth` | `chatgpt.com/backend-api/wham/usage`         |
 | Cursor      | Cursor's local `state.vscdb` (read-only). Cursor 3 encrypts the token there; it is decrypted with the `Cursor Safe Storage` Keychain key, read only after you click **Allow Keychain Access** | `cursor.com/api/usage-summary`               |
 | Kiro CLI    | Kiro CLI's local `~/Library/Application Support/kiro-cli/data.sqlite3` (read-only)    | `q.<region>.amazonaws.com/getUsageLimits`    |
 | Antigravity | Keychain item `gemini` / `antigravity`, shared by the Antigravity app and `agy` CLI, read through `/usr/bin/security` (no prompt) | `oauth2.googleapis.com/token` to renew, then `cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels` and `:loadCodeAssist` |
@@ -168,7 +185,7 @@ The usage numbers come from your own subscription accounts, using the sign-in da
 - Each token is sent **only** to its own provider's usage endpoint. CodeBarAI never saves, logs or forwards it anywhere else.
 - Requests use an ephemeral `URLSession` with no cookies and no cache. **Redirects are refused**, so a token can't be sent on to another host.
 - A provider's credentials are only read when that provider is enabled. You can disconnect any provider from the usage view.
-- Your repository list, Claude account folder paths and labels, and menu bar account visibility and order are kept in `UserDefaults`. Tokens are held only in memory. There is no analytics or telemetry.
+- Your repository list, Claude and Codex account folder paths and labels, and menu bar account visibility and order are kept in `UserDefaults`. Tokens are held only in memory. There is no analytics or telemetry.
 - Running-server discovery reads local process and socket metadata. Server command arguments and environment values are never displayed, logged, persisted, or sent anywhere.
 
 > **Note:** These usage endpoints are not public, documented APIs. Providers can change them without notice, and a provider may then show "unsupported usage response" until the app is updated. CodeBarAI is not affiliated with Anthropic, OpenAI, Cursor, Amazon or Google.

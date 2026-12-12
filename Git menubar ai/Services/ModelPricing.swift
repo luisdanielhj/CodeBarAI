@@ -2,12 +2,15 @@ import Foundation
 
 /// Public API list prices in USD per million tokens.
 ///
-/// Sources, checked November 2026:
+/// Sources, checked November 2026 (GPT-6.2 and GPT-6.3 Astra: December 2026):
 /// - Claude: https://platform.claude.com/docs/en/about-claude/pricing
 /// - GPT-6.1 Sol and GPT-6 family: OpenAI's model announcement and API pricing pages
+/// - GPT-6.3 Astra: OpenAI's launch pricing of December 11, 2026, unchanged
+///   from GPT-6.2 Astra, as listed by OpenRouter and launch coverage
 ///
-/// Batch discounts, long-context surcharges on OpenAI models and fast-mode
-/// premiums are not modeled, so figures are estimates of standard usage.
+/// Batch discounts and fast-mode premiums are not modeled, so figures are
+/// estimates of standard usage. Long-context rates are modeled only where
+/// listed below (Claude Haiku 5.5, GPT-6.2 and GPT-6.3 Astra).
 nonisolated struct ModelPrice: Sendable, Equatable {
     let input: Double
     let output: Double
@@ -71,10 +74,20 @@ nonisolated enum ModelPricing {
     private static let haiku55Short = claude(0.1, 0.125, 0.2, 0.01, 0.5)
     private static let haiku55Long = claude(0.5, 0.625, 1, 0.05, 2.5)
 
+    /// GPT-6.2 and GPT-6.3 Astra: $8 input, $0.40 cached and $40 output per
+    /// million tokens, with $10 cache writes. A request whose prompt is over
+    /// 272K tokens is billed entirely at the long-context rate.
+    private static let astraShort = openAI(8, cached: 0.4, output: 40, cacheWrite: 10)
+    private static let astraLong = openAI(16, cached: 0.8, output: 60, cacheWrite: 10)
+    private static let astraLongContextThreshold = 272_000
+
     static func price(for model: String, promptTokens: Int) -> ModelPrice? {
         let id = model.lowercased()
         if id.hasPrefix("claude-haiku-5-5") {
             return promptTokens > 100_000 ? haiku55Long : haiku55Short
+        }
+        if id.hasPrefix("gpt-6.3-astra") || id.hasPrefix("gpt-6.2-astra") {
+            return promptTokens > astraLongContextThreshold ? astraLong : astraShort
         }
         return table.first { id.hasPrefix($0.prefix) }?.price
     }

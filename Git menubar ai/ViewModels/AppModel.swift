@@ -43,10 +43,12 @@ final class AppModel {
     /// The Settings screen covers whatever was showing; closing it returns there.
     var isShowingSettings = false
 
-    /// Rescans the local Claude Code, Codex and Kiro logs, including every Claude account.
+    /// Rescans the local Claude Code, Codex and Kiro logs, including every
+    /// Claude and Codex account.
     func refreshTokenUsage(force: Bool = false) async {
         let directories = usage.claudeAccounts.compactMap(\.claudeProfile?.configDirectory)
-        await tokens.refresh(claudeDirectories: directories, force: force)
+        let codex = usage.codexAccounts.compactMap(\.codexProfile?.homeDirectory)
+        await tokens.refresh(claudeDirectories: directories, codexDirectories: codex, force: force)
     }
 
     private let git = GitClient.shared

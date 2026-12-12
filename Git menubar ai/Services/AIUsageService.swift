@@ -213,12 +213,29 @@ nonisolated protocol AIUsageLoading: Sendable {
         claudeProfile: ClaudeAccountProfile?,
         kiroProfile: KiroAccountProfile?
     ) async throws -> AIUsageSnapshot
+    /// Loads one Codex or Kiro account. Defaults to the Kiro-aware load,
+    /// which reads Codex's default sign-in.
+    func load(
+        _ provider: AIUsageProvider,
+        claudeProfile: ClaudeAccountProfile?,
+        kiroProfile: KiroAccountProfile?,
+        codexProfile: CodexAccountProfile?
+    ) async throws -> AIUsageSnapshot
     /// Uses one saved reset. `requestID` makes a retry of the same attempt
     /// safe: the provider redeems at most one reset per ID.
     func redeemReset(
         _ credit: AIUsageResetCredit,
         provider: AIUsageProvider,
         claudeProfile: ClaudeAccountProfile?,
+        requestID: String
+    ) async throws -> AIUsageResetResult
+    /// Uses one saved reset of a specific Codex account. Defaults to the
+    /// reset of Codex's default sign-in.
+    func redeemReset(
+        _ credit: AIUsageResetCredit,
+        provider: AIUsageProvider,
+        claudeProfile: ClaudeAccountProfile?,
+        codexProfile: CodexAccountProfile?,
         requestID: String
     ) async throws -> AIUsageResetResult
     /// Reads the Keychain key a provider's saved sign-in is encrypted with.
@@ -233,6 +250,25 @@ extension AIUsageLoading {
         kiroProfile: KiroAccountProfile?
     ) async throws -> AIUsageSnapshot {
         try await load(provider, claudeProfile: claudeProfile)
+    }
+
+    func load(
+        _ provider: AIUsageProvider,
+        claudeProfile: ClaudeAccountProfile?,
+        kiroProfile: KiroAccountProfile?,
+        codexProfile: CodexAccountProfile?
+    ) async throws -> AIUsageSnapshot {
+        try await load(provider, claudeProfile: claudeProfile, kiroProfile: kiroProfile)
+    }
+
+    func redeemReset(
+        _ credit: AIUsageResetCredit,
+        provider: AIUsageProvider,
+        claudeProfile: ClaudeAccountProfile?,
+        codexProfile: CodexAccountProfile?,
+        requestID: String
+    ) async throws -> AIUsageResetResult {
+        try await redeemReset(credit, provider: provider, claudeProfile: claudeProfile, requestID: requestID)
     }
 
     func allowKeychainAccess(for provider: AIUsageProvider) async throws {
@@ -275,17 +311,35 @@ actor AIUsageService: AIUsageLoading {
         claudeProfile: ClaudeAccountProfile?,
         kiroProfile: KiroAccountProfile?
     ) async throws -> AIUsageSnapshot {
+        try await load(provider, claudeProfile: claudeProfile, kiroProfile: kiroProfile, codexProfile: nil)
+    }
+
+    func load(
+        _ provider: AIUsageProvider,
+        claudeProfile: ClaudeAccountProfile?,
+        kiroProfile: KiroAccountProfile?,
+        codexProfile: CodexAccountProfile?
+    ) async throws -> AIUsageSnapshot {
         let profile = claudeProfile ?? .current()
         let kiroProfile = kiroProfile ?? .current()
+        let codexProfile = codexProfile ?? .current()
         let request = try await mapErrors {
-            try await self.makeRequest(for: provider, claudeProfile: profile, kiroProfile: kiroProfile)
+            try await self.makeRequest(
+                for: provider,
+                claudeProfile: profile,
+                kiroProfile: kiroProfile,
+                codexProfile: codexProfile
+            )
         }
         let data = try await send(request, provider: provider, claudeProfile: profile)
         var snapshot = try Self.parse(data, for: provider)
         // Codex lists reset details separately. Ask only when the usage
         // response says one exists, and never fail the usage read over it.
         if provider == .codex, Self.codexResetCount(data) > 0,
-           let request = try? codexRequest("https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"),
+           let request = try? codexRequest(
+               "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
+               profile: codexProfile
+           ),
            let details = try? await send(request, provider: .codex, claudeProfile: profile) {
             snapshot.resets = Self.parseCodexResets(details)
         }
@@ -307,8 +361,19 @@ actor AIUsageService: AIUsageLoading {
         claudeProfile: ClaudeAccountProfile?,
         requestID: String
     ) async throws -> AIUsageResetResult {
+        try await redeemReset(credit, provider: provider, claudeProfile: claudeProfile, codexProfile: nil, requestID: requestID)
+    }
+
+    func redeemReset(
+        _ credit: AIUsageResetCredit,
+        provider: AIUsageProvider,
+        claudeProfile: ClaudeAccountProfile?,
+        codexProfile: CodexAccountProfile?,
+        requestID: String
+    ) async throws -> AIUsageResetResult {
         guard Self.safeRequestID(requestID) else { throw AIUsageError.invalidResponse }
         let profile = claudeProfile ?? .current()
+        let codexProfile = codexProfile ?? .current()
         switch provider {
         case .claude:
             // Claude Code accepts only these grant IDs; anything else did not
@@ -331,7 +396,10 @@ actor AIUsageService: AIUsageLoading {
         case .codex:
             guard Self.safeIdentifier(credit.id) else { throw AIUsageError.invalidResponse }
             var request = try await mapErrors {
-                try self.codexRequest("https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume")
+                try self.codexRequest(
+                    "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
+                    profile: codexProfile
+                )
             }
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -476,14 +544,15 @@ actor AIUsageService: AIUsageLoading {
     private func makeRequest(
         for provider: AIUsageProvider,
         claudeProfile: ClaudeAccountProfile,
-        kiroProfile: KiroAccountProfile
+        kiroProfile: KiroAccountProfile,
+        codexProfile: CodexAccountProfile
     ) async throws -> URLRequest {
         switch provider {
         case .claude:
             // `cedar_ember=1` adds the account's saved limit resets.
             return try await claudeRequest("https://api.anthropic.com/api/oauth/usage?cedar_ember=1", profile: claudeProfile)
         case .codex:
-            return try codexRequest("https://chatgpt.com/backend-api/wham/usage")
+            return try codexRequest("https://chatgpt.com/backend-api/wham/usage", profile: codexProfile)
         case .cursor:
             var request = try Self.usageRequest("https://cursor.com/api/usage-summary")
             request.setValue(try await cursorCookie(), forHTTPHeaderField: "Cookie")
@@ -526,9 +595,9 @@ actor AIUsageService: AIUsageLoading {
         return request
     }
 
-    private func codexRequest(_ endpoint: String) throws -> URLRequest {
+    private func codexRequest(_ endpoint: String, profile: CodexAccountProfile) throws -> URLRequest {
         var request = try Self.usageRequest(endpoint)
-        let credentials = try codexCredentials()
+        let credentials = try Self.codexCredentials(for: profile)
         request.setValue("Bearer \(credentials.token)", forHTTPHeaderField: "Authorization")
         if let account = credentials.account {
             request.setValue(account, forHTTPHeaderField: "ChatGPT-Account-Id")
@@ -633,9 +702,11 @@ actor AIUsageService: AIUsageLoading {
         return Data(output.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
     }
 
-    private func codexCredentials() throws -> (token: String, account: String?) {
-        let custom = ProcessInfo.processInfo.environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : $0 }
-        let home = directory(custom, defaultName: ".codex").resolvingSymlinksInPath().standardizedFileURL
+    /// Reads one account's sign-in: `auth.json` in its Codex home, or the
+    /// Keychain item Codex names after that home's path. Never falls back to
+    /// another account's sign-in.
+    nonisolated static func codexCredentials(for profile: CodexAccountProfile) throws -> (token: String, account: String?) {
+        let home = profile.homeDirectory
         var fileError: AIUsageError = .signInRequired(.codex)
         do {
             let data = try Self.credentialFile(home.appendingPathComponent("auth.json"), provider: .codex)
@@ -647,18 +718,10 @@ actor AIUsageService: AIUsageLoading {
         }
         let hash = SHA256.hash(data: Data(home.path.utf8))
             .map { String(format: "%02x", $0) }.joined()
-        if let data = try keychain(service: "Codex Auth", account: "cli|\(hash.prefix(16))", provider: .codex) {
+        if let data = try codexKeychainItem(account: "cli|\(hash.prefix(16))") {
             return try Self.validateCodex(data)
         }
         throw fileError
-    }
-
-    private func directory(_ custom: String?, defaultName: String) -> URL {
-        if let custom {
-            return URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true)
-                .standardizedFileURL
-        }
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(defaultName, isDirectory: true)
     }
 
     nonisolated private static func credentialFile(_ url: URL, provider: AIUsageProvider) throws -> Data {
@@ -671,7 +734,12 @@ actor AIUsageService: AIUsageLoading {
         }
     }
 
-    private func keychain(service: String, account: String?, provider: AIUsageProvider) throws -> Data? {
+    /// Codex's Keychain sign-in, used when `auth.json` is missing.
+    nonisolated private static func codexKeychainItem(account: String) throws -> Data? {
+        try keychain(service: "Codex Auth", account: account, provider: .codex)
+    }
+
+    nonisolated private static func keychain(service: String, account: String?, provider: AIUsageProvider) throws -> Data? {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

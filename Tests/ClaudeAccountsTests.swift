@@ -18,7 +18,8 @@ nonisolated struct ClaudeAccountsTests {
         try await inFlightRemoval(in: root)
         try await launchSelection(in: root)
         try await kiroAccounts(in: root)
-        print("PASS: Kiro accounts; account identity, scoped credentials, discovery, persistence, menu bar visibility/order/migration, independent usage/backoff, disconnect, in-flight removal, and shell account selection")
+        try await codexAccounts(in: root)
+        print("PASS: Codex accounts; Kiro accounts; account identity, scoped credentials, discovery, persistence, menu bar visibility/order/migration, independent usage/backoff, disconnect, in-flight removal, and shell account selection")
     }
 
     static func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -309,6 +310,78 @@ extension ClaudeAccountsTests {
         expect(extraCalls == 1, "Load the second account with its own profile")
     }
 
+    static func codexAuth(_ token: String, account: String) throws -> Data {
+        let payload = try JSONSerialization.data(withJSONObject: ["exp": Date().addingTimeInterval(3_600).timeIntervalSince1970])
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return try JSONSerialization.data(withJSONObject: ["tokens": [
+            "access_token": "eyJhbGciOiJub25lIn0.\(payload).\(token)", "account_id": account
+        ]])
+    }
+
+    /// Each Codex account reads its own `CODEX_HOME` and keeps its own card.
+    static func codexAccounts(in root: URL) async throws {
+        let home = root.appendingPathComponent("codex-home")
+        let files = FileManager.default
+        let defaultHome = home.appendingPathComponent(".codex")
+        let work = home.appendingPathComponent(".codex-work")
+        for directory in [defaultHome, work, home.appendingPathComponent(".codex-backup")] {
+            try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        try codexAuth("defaultSig", account: "acct-default").write(to: defaultHome.appendingPathComponent("auth.json"))
+        try codexAuth("workSig", account: "acct-work").write(to: work.appendingPathComponent("auth.json"))
+
+        let original = CodexAccountProfile.current(home: home, environment: [:])
+        expect(original.id == "codex" && original.environment.isEmpty, "The default account keeps its preference ID and Codex's own lookup")
+        let inherited = CodexAccountProfile.current(home: home, environment: ["CODEX_HOME": work.path])
+        expect(inherited.id == "codex" && inherited.homeDirectory == CodexAccountProfile.normalized(work), "Honor an inherited CODEX_HOME")
+        let discovered = CodexAccountProfile.discover(home: home)
+        expect(discovered.count == 1 && discovered[0].name == "Work", "Discover only ~/.codex-* folders with a sign-in")
+        let profile = discovered[0]
+        expect(profile.environment == ["CODEX_HOME": profile.homeDirectory.path], "Point codex at the account's own home")
+        expect(CodexAccountProfile(directory: home.appendingPathComponent("x/../.codex-work/")).id == profile.id, "Equivalent paths must not duplicate accounts")
+        let encoded = try JSONEncoder().encode(profile)
+        let decoded = try JSONDecoder().decode(CodexAccountProfile.self, from: encoded)
+        expect(decoded == profile, "Profile metadata round-trips")
+
+        let defaultLogin = try AIUsageService.codexCredentials(for: original)
+        let workLogin = try AIUsageService.codexCredentials(for: profile)
+        expect(defaultLogin.account == "acct-default" && defaultLogin.token.hasSuffix("defaultSig"), "The default account reads only its own sign-in")
+        expect(workLogin.account == "acct-work" && workLogin.token.hasSuffix("workSig"), "An extra account reads only its own sign-in")
+
+        let (defaults, suite) = testDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = FakeUsageService()
+        let model = AIUsageModel(defaults: defaults, service: service, home: home, environment: [:])
+        expect(model.codexAccounts.map(\.id) == ["codex", profile.id], "List the default Codex account first, then each extra account")
+        expect(model.codexAccounts.map(\.title) == ["Codex · Default", "Codex · Work"], "Name accounts once there is more than one")
+        model.discoverCodexAccounts()
+        expect(model.codexAccounts.count == 2, "Rediscovery must not duplicate accounts")
+        expect(model.menuBarAccountOrder.contains(profile.id), "New accounts can be organized in the menu bar")
+
+        let extra = model.codexAccounts[1]
+        await model.connect(extra)
+        expect(extra.snapshot?.plan == "Work", "Second account usage stays on its card")
+        let extraCalls = await service.callCount(for: profile.id)
+        expect(extraCalls == 1, "Load the second account with its own profile")
+
+        model.renameCodexAccount(extra, to: "  Client  ")
+        let added = home.appendingPathComponent("elsewhere/codex-client")
+        try files.createDirectory(at: added, withIntermediateDirectories: true)
+        let manual = model.addCodexAccount(directory: added)
+        let reloaded = AIUsageModel(defaults: defaults, service: service, home: home, environment: [:])
+        expect(reloaded.codexAccounts.map(\.title) == ["Codex · Default", "Codex · Client", "Codex · Codex Client"], "Names and added folders persist")
+
+        reloaded.removeCodexAccount(reloaded.codexAccounts[1])
+        reloaded.discoverCodexAccounts()
+        expect(!reloaded.codexAccounts.contains { $0.id == profile.id }, "A removed account is not rediscovered")
+        expect(!reloaded.menuBarAccountOrder.contains(profile.id), "A removed account leaves the menu bar")
+        expect(reloaded.codexAccounts.map(\.id) == ["codex", manual.id], "Removing one account keeps the others")
+        reloaded.removeCodexAccount(reloaded.codexAccounts[1])
+        expect(reloaded.codexAccounts.map(\.title) == ["Codex"], "A lone default account keeps its plain title")
+    }
+
     static func makeKiroDatabase(_ url: URL, token: String) throws {
         let expiry = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3_600))
         let value = #"{"access_token":"\#(token)","expires_at":"\#(expiry)","region":"us-east-1"}"#
@@ -343,6 +416,20 @@ actor FakeUsageService: AIUsageLoading {
         calls[kiroProfile.id, default: 0] += 1
         if let retry = failures[kiroProfile.id] { throw AIUsageError.rateLimited(retry) }
         return AIUsageSnapshot(plan: kiroProfile.name, windows: [], fetchedAt: Date())
+    }
+
+    func load(
+        _ provider: AIUsageProvider,
+        claudeProfile: ClaudeAccountProfile?,
+        kiroProfile: KiroAccountProfile?,
+        codexProfile: CodexAccountProfile?
+    ) async throws -> AIUsageSnapshot {
+        guard let codexProfile, !codexProfile.isDefault else {
+            return try await load(provider, claudeProfile: claudeProfile, kiroProfile: kiroProfile)
+        }
+        calls[codexProfile.id, default: 0] += 1
+        if let retry = failures[codexProfile.id] { throw AIUsageError.rateLimited(retry) }
+        return AIUsageSnapshot(plan: codexProfile.name, windows: [], fetchedAt: Date())
     }
 
     func fail(_ id: String, until retry: Date) { failures[id] = retry }
