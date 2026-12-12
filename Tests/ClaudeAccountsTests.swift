@@ -366,6 +366,16 @@ extension ClaudeAccountsTests {
         let extraCalls = await service.callCount(for: profile.id)
         expect(extraCalls == 1, "Load the second account with its own profile")
 
+        // A custom order that puts an extra account before Cursor survives a relaunch.
+        let ordered = model.codexAccounts.map(\.id) + model.menuBarAccountOrder.filter { !$0.hasPrefix("codex") }
+        for (index, id) in ordered.enumerated() {
+            guard let state = model.menuBarAccountStates.first(where: { $0.id == id }),
+                  let current = model.menuBarAccountOrder.firstIndex(of: id) else { continue }
+            model.moveMenuBarAccount(state, by: index - current)
+        }
+        let relaunched = AIUsageModel(defaults: defaults, service: service, home: home, environment: [:])
+        expect(relaunched.menuBarAccountOrder == model.menuBarAccountOrder, "Saved menu bar order must survive a relaunch, extra accounts included")
+
         model.renameCodexAccount(extra, to: "  Client  ")
         let added = home.appendingPathComponent("elsewhere/codex-client")
         try files.createDirectory(at: added, withIntermediateDirectories: true)

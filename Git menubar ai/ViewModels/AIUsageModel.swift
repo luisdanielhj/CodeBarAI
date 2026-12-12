@@ -80,6 +80,10 @@ final class AIUsageModel {
     private let defaults: UserDefaults
     private let home: URL
     @ObservationIgnored private var autoRefreshTask: Task<Void, Never>?
+    /// True while `init` restores saved and discovered accounts. The saved
+    /// menu bar order may name accounts not loaded yet, so it is reconciled
+    /// once at the end instead of dropping them along the way.
+    @ObservationIgnored private var isRestoringAccounts = true
 
     init(
         defaults: UserDefaults = .standard,
@@ -131,6 +135,8 @@ final class AIUsageModel {
                 $0.provider != .claude || $0.id == selectedClaudeAccountID
             }.map(\.id))
         }
+        isRestoringAccounts = false
+        synchronizeMenuBarOrder()
         menuBarVisibleAccountIDs.formIntersection(states.map(\.id))
         saveMenuBarPreferences()
     }
@@ -177,6 +183,7 @@ final class AIUsageModel {
     }
 
     private func synchronizeMenuBarOrder() {
+        guard !isRestoringAccounts else { return }
         let providerOrder: [AIUsageProvider: Int] = [.claude: 0, .codex: 1, .cursor: 2, .kiro: 3, .antigravity: 4]
         let standardOrder = states.enumerated().sorted { lhs, rhs in
             let lhsOrder = providerOrder[lhs.element.provider, default: .max]
